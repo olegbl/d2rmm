@@ -5,6 +5,7 @@ import { useSanitizedGamePath } from 'renderer/react/context/GamePathContext';
 import { useIsInstalling } from 'renderer/react/context/InstallContext';
 import { useIsDirectMode } from 'renderer/react/context/IsDirectModeContext';
 import { useIsPreExtractedData } from 'renderer/react/context/IsPreExtractedDataContext';
+import { useIsReplaceSymlinks } from 'renderer/react/context/IsReplaceSymlinksContext';
 import { useLogger } from 'renderer/react/context/LogContext';
 import {
   useInstalledMods,
@@ -29,6 +30,7 @@ export default function useInstallMods(
   const gamePath = useSanitizedGamePath();
   const [isDirectMode] = useIsDirectMode();
   const [isPreExtractedData] = useIsPreExtractedData();
+  const [isReplaceSymlinks] = useIsReplaceSymlinks();
   const [preExtractedDataPath] = usePreExtractedDataPath();
   const [outputModName] = useOutputModName();
   const outputPath = useOutputPath();
@@ -51,6 +53,7 @@ export default function useInstallMods(
         isDirectMode,
         isDryRun: isUninstall,
         isPreExtractedData,
+        isReplaceSymlinks,
         mergedPath: outputPath,
         outputModName,
         preExtractedDataPath,
@@ -111,6 +114,7 @@ export default function useInstallMods(
     gamePath,
     isDirectMode,
     isPreExtractedData,
+    isReplaceSymlinks,
     isUninstall,
     logger,
     modsToInstall,

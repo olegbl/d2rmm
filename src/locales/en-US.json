@@ -300,6 +300,8 @@
   "settings.nexus.signOut": "Sign Out",
   "settings.nexus.signedOut": "You are not signed in to Nexus Mods. You will not be able to check for mod updates or download mod updates directly via D2RMM (for premium Nexus Mods users).",
   "settings.nexus.title": "Nexus Mods",
+  "settings.replaceSymlinks.description": "When writing mod files, if the target file is a symbolic link, replace it with a real file instead of modifying the file it points to.",
+  "settings.replaceSymlinks.enable": "Replace symbolic links with real files",
   "settings.updates.available": "New Update Available — Do you want to update to version {{version}} of D2RMM?",
   "settings.updates.enableNotifications": "Enable D2RMM Update Notifications",
   "settings.updates.title": "Updates",

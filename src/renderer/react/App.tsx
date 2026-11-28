@@ -16,6 +16,7 @@ import { InstallBeforeRunContextProvider } from 'renderer/react/context/InstallB
 import { InstallContextProvider } from 'renderer/react/context/InstallContext';
 import { IsDirectModeContextProvider } from 'renderer/react/context/IsDirectModeContext';
 import { IsPreExtractedDataContextProvider } from 'renderer/react/context/IsPreExtractedDataContext';
+import { IsReplaceSymlinksContextProvider } from 'renderer/react/context/IsReplaceSymlinksContext';
 import { LogsProvider } from 'renderer/react/context/LogContext';
 import { ModsContextProvider } from 'renderer/react/context/ModsContext';
 import { NexusModsContextProvider } from 'renderer/react/context/NexusModsContext';
@@ -190,6 +191,7 @@ const CONTEXT_PROVIDERS = [
   IsDirectModeContextProvider,
   OutputModNameContextProvider,
   IsPreExtractedDataContextProvider,
+  IsReplaceSymlinksContextProvider,
   PreExtractedDataPathContextProvider,
   GamePathContextProvider,
   SessionContextProvider,

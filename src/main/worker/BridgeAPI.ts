@@ -13,11 +13,13 @@ import { spawn } from 'child_process';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'fs';
 import os from 'os';
@@ -1828,6 +1830,17 @@ const config = JSON.parse(D2RMM.getConfigJSON());
         } of runtime.fileManager.getModifiedFiles()) {
           const destPath = path.resolve(getOutputPath(), filePath);
           mkdirSync(path.dirname(destPath), { recursive: true });
+          if (runtime.options.isReplaceSymlinks) {
+            // unlink symlinks so the write creates a real file instead of
+            // following the link and modifying its target
+            try {
+              if (lstatSync(destPath).isSymbolicLink()) {
+                unlinkSync(destPath);
+              }
+            } catch {
+              // destination does not exist yet
+            }
+          }
           writeFileSync(destPath, data);
         }
       } else if (runtime.options.isDirectMode) {

@@ -11,6 +11,7 @@ export type IInstallModsOptions = {
   isDirectMode: boolean;
   isDryRun: boolean;
   isPreExtractedData: boolean;
+  isReplaceSymlinks: boolean;
   mergedPath: string;
   outputModName: string;
   preExtractedDataPath: string;

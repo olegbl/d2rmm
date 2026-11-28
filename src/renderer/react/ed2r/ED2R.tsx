@@ -13,6 +13,7 @@ import { useDataPath } from 'renderer/react/context/DataPathContext';
 import { useSanitizedGamePath } from 'renderer/react/context/GamePathContext';
 import { useIsDirectMode } from 'renderer/react/context/IsDirectModeContext';
 import { useIsPreExtractedData } from 'renderer/react/context/IsPreExtractedDataContext';
+import { useIsReplaceSymlinks } from 'renderer/react/context/IsReplaceSymlinksContext';
 import { useOutputModName } from 'renderer/react/context/OutputModNameContext';
 import { useOutputPath } from 'renderer/react/context/OutputPathContext';
 import { usePreExtractedDataPath } from 'renderer/react/context/PreExtractedDataPathContext';
@@ -118,6 +119,7 @@ function useRuntimeOptions(): IInstallModsOptions {
   const gamePath = useSanitizedGamePath();
   const [isDirectMode] = useIsDirectMode();
   const [isPreExtractedData] = useIsPreExtractedData();
+  const [isReplaceSymlinks] = useIsReplaceSymlinks();
   const [preExtractedDataPath] = usePreExtractedDataPath();
   const [outputModName] = useOutputModName();
   const outputPath = useOutputPath();
@@ -129,6 +131,7 @@ function useRuntimeOptions(): IInstallModsOptions {
     isDirectMode,
     isDryRun: false,
     isPreExtractedData,
+    isReplaceSymlinks,
     mergedPath: outputPath,
     outputModName,
     preExtractedDataPath,

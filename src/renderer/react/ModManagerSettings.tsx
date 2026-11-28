@@ -12,6 +12,7 @@ import {
 } from 'renderer/react/context/GamePathContext';
 import { useIsDirectMode } from 'renderer/react/context/IsDirectModeContext';
 import { useIsPreExtractedData } from 'renderer/react/context/IsPreExtractedDataContext';
+import { useIsReplaceSymlinks } from 'renderer/react/context/IsReplaceSymlinksContext';
 import { useOutputModName } from 'renderer/react/context/OutputModNameContext';
 import { useOutputPath } from 'renderer/react/context/OutputPathContext';
 import { usePreExtractedDataPath } from 'renderer/react/context/PreExtractedDataPathContext';
@@ -89,6 +90,7 @@ export default function ModManagerSettings(_props: Props): JSX.Element {
   const gamePath = useSanitizedGamePath();
   const [isDirectMode, setIsDirectMode] = useIsDirectMode();
   const [isPreExtractedData, setIsPreExtractedData] = useIsPreExtractedData();
+  const [isReplaceSymlinks, setIsReplaceSymlinks] = useIsReplaceSymlinks();
   const [preExtractedDataPath, setPreExtractedDataPath] =
     usePreExtractedDataPath();
   const [outputModName, setOutputModName] = useOutputModName();
@@ -353,6 +355,29 @@ export default function ModManagerSettings(_props: Props): JSX.Element {
             </Typography>
           </Alert>
           <InstallBeforeRunSettings />
+          <Divider sx={{ marginTop: 2, marginBottom: 1 }} />
+          <ListItemButton
+            onClick={() => {
+              setIsReplaceSymlinks(!isReplaceSymlinks);
+            }}
+          >
+            <ListItemIcon>
+              <Checkbox
+                checked={isReplaceSymlinks}
+                disableRipple={true}
+                edge="start"
+                inputProps={{
+                  'aria-labelledby': 'replace-symlinks',
+                }}
+                tabIndex={-1}
+              />
+            </ListItemIcon>
+            <ListItemText
+              id="replace-symlinks"
+              primary={t('settings.replaceSymlinks.enable')}
+              secondary={t('settings.replaceSymlinks.description')}
+            />
+          </ListItemButton>
         </StyledAccordionDetails>
       </StyledAccordion>
       <StyledAccordion

@@ -43,6 +43,7 @@ export type IBridgeAPI = {
   execute: (executablePath: string, args?: string[]) => Promise<number>;
   isGameFile: (filePath: string) => Promise<boolean>;
   extractFileToMemory: (filePath: string) => Promise<Buffer>;
+  extractFileToDisk: (filePath: string, relative: Relative) => Promise<void>;
   getAppPath: () => Promise<string>;
   getGamePath: () => Promise<string | null>;
   getVersion: () => Promise<[number, number, number]>;

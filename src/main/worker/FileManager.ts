@@ -1,3 +1,5 @@
+import { existsSync } from 'fs';
+import path from 'path';
 import { tl } from '../../shared/i18n';
 import { InstallationRuntime } from './InstallationRuntime';
 
@@ -18,12 +20,17 @@ export type FileStatus = {
   operations: FileOperation[];
 };
 
+// the form in which FileManager tracks (and reports) file paths
+function normalizeFilePath(filePath: string): string {
+  return filePath.replace(/\\/g, '/').toLowerCase();
+}
+
 export class FileManager {
   private files: Record<string, FileStatus> = {};
   constructor(private runtime: InstallationRuntime) {}
 
   private get(filePath: string): FileStatus {
-    const normalizedFilePath = filePath.replace(/\\/g, '/').toLowerCase();
+    const normalizedFilePath = normalizeFilePath(filePath);
     if (this.files[normalizedFilePath] == undefined) {
       return (this.files[normalizedFilePath] = {
         data: null,
@@ -50,16 +57,31 @@ export class FileManager {
     return this.get(filePath).modified;
   }
 
+  // whether a vanilla version of this file exists in the game data
   public async gameFile(filePath: string): Promise<boolean> {
     const fileStatus = this.get(filePath);
     if (fileStatus.gameFile != null) {
       return fileStatus.gameFile;
     }
-    try {
-      return await this.runtime.BridgeAPI.isGameFile(fileStatus.filePath);
-    } catch {
-      return false;
+    let isGameFile: boolean;
+    if (this.runtime.options.isPreExtractedData) {
+      isGameFile = existsSync(
+        path.resolve(
+          this.runtime.options.preExtractedDataPath,
+          fileStatus.filePath,
+        ),
+      );
+    } else {
+      try {
+        isGameFile = await this.runtime.BridgeAPI.isGameFile(
+          fileStatus.filePath,
+        );
+      } catch {
+        return false;
+      }
     }
+    fileStatus.gameFile = isGameFile;
+    return isGameFile;
   }
 
   public async extract(filePath: string, mod: string): Promise<void> {
@@ -74,8 +96,26 @@ export class FileManager {
     fileStatus.operations.push({ mod, type: 'read' });
   }
 
+  // In direct mode, uninstalling restores every modified file that was
+  // extracted from the game and deletes the rest (treating them as created by
+  // a mod). A mod that overwrites a vanilla file without reading it first
+  // (e.g. writeTxt or copyFile) never extracts it, so record it here.
+  private async flagOverwrittenGameFile(fileStatus: FileStatus): Promise<void> {
+    if (!this.runtime.options.isDirectMode || fileStatus.extracted) {
+      return;
+    }
+    // the first write already decided whether this is a game file
+    if (fileStatus.operations.some((op) => op.type === 'write')) {
+      return;
+    }
+    if (await this.gameFile(fileStatus.filePath)) {
+      fileStatus.extracted = true;
+    }
+  }
+
   public async write(filePath: string, mod: string): Promise<void> {
     const fileStatus = this.get(filePath);
+    await this.flagOverwrittenGameFile(fileStatus);
 
     if (
       // if the mod is writing a file that it has never read or written

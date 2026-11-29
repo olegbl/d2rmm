@@ -49,6 +49,7 @@ export type ICascLib = {
     flags: number,
     fileOut: unknown[],
   ) => boolean;
+  CascGetFileSize64: (file: unknown, sizeOut: Array<number | bigint>) => boolean;
   CascOpenStorage: (
     path: string,
     flags: number,
@@ -94,6 +95,9 @@ export async function initCascLib(): Promise<void> {
   CASC_LIB = {
     CascCloseFile: lib.func('bool CascCloseFile(void *handle)'),
     CascCloseStorage: lib.func('bool CascCloseStorage(void *storage)'),
+    CascGetFileSize64: lib.func(
+      'bool CascGetFileSize64(void *file, _Out_ uint64_t *size)',
+    ),
     CascOpenFile: lib.func(
       'bool CascOpenFile(void *storage, str filePath, int locale, int flags, _Out_ void **file)',
     ),
@@ -381,6 +385,14 @@ export function getLastCascLibError(errorCode: number | null = null): string {
   }
   const message = KnownWindowsErrorCodes[errorCode] ?? `UNKNOWN ERROR`;
   return `CascLib error code ${errorCode}: ${message}`;
+}
+
+// Thrown when CascReadFile fails; carries the CascLib error code so callers
+// can react to specific failures (e.g. CASC_ERROR_FILE_OFFLINE).
+export class CascReadError extends Error {
+  constructor(public readonly errorCode: number) {
+    super(getLastCascLibError(errorCode));
+  }
 }
 
 export function readCString(buffer: Buffer): string {

@@ -11,12 +11,16 @@ import { Relative } from 'bridge/Relative';
 import type { ID2S, IStash } from 'bridge/third-party/d2s/d2/types';
 import { spawn } from 'child_process';
 import {
+  chmodSync,
+  closeSync,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -39,6 +43,7 @@ import { getAppPath, getBaseSavesPath, getHomePath } from './AppInfoAPI';
 import {
   CASC_ERROR_FILE_OFFLINE,
   CASC_FEATURE_ALLOW_DOWNLOAD,
+  CascReadError,
   getCascLib,
   getLastCascLibError,
   makeCascOpenStorageArgs,
@@ -55,6 +60,9 @@ import './asar';
 import { datamod } from './datamod';
 import { getQuickJSProxyAPI, getQuickJS } from './quickjs';
 import * as d2s from './third-party/d2s/index';
+
+// chunk size for streaming CASC files to disk
+const CASC_EXTRACT_CHUNK_SIZE = 8 * 1024 * 1024;
 
 let runtime: InstallationRuntime | null = null;
 
@@ -82,6 +90,15 @@ function getOutputRootPath(): string {
 
 function getPreExtractedDataPath(): string {
   return path.resolve(runtime!.options.preExtractedDataPath);
+}
+
+// clears the read-only flag (on Windows) / adds owner write permission
+function makeWritable(filePath: string): void {
+  try {
+    chmodSync(filePath, statSync(filePath).mode | 0o200);
+  } catch {
+    // file does not exist (yet) or cannot be changed - nothing to do
+  }
 }
 
 // we don't want mods doing any ../../.. shenanigans
@@ -545,7 +562,7 @@ export const BridgeAPI: IBridgeAPI = {
 
     try {
       if (!cascStorageIsOpen) {
-        throw te('worker.bridgeapi.extractFileToMemory.cascNotOpen');
+        throw te('worker.bridgeapi.extractFile.cascNotOpen');
       }
 
       const fileOut: unknown[] = [null];
@@ -558,22 +575,24 @@ export const BridgeAPI: IBridgeAPI = {
           fileOut,
         )
       ) {
-        throw te('worker.bridgeapi.extractFileToMemory.openFailed', {
+        throw te('worker.bridgeapi.extractFile.openFailed', {
           filePath,
           cascError: String(getLastCascLibError()),
         });
       }
 
-      const file = fileOut[0];
+      const cascFileHandle = fileOut[0];
       const bytesReadOut: number[] = [0];
 
       // if the file is larger than 10 MB... I got bad news for you.
       const size = 10 * 1024 * 1024;
       const buffer = Buffer.alloc(size);
 
-      if (!getCascLib().CascReadFile(file, buffer, size, bytesReadOut)) {
+      if (
+        !getCascLib().CascReadFile(cascFileHandle, buffer, size, bytesReadOut)
+      ) {
         const errorCode = getCascLib().GetCascError();
-        getCascLib().CascCloseFile(file);
+        getCascLib().CascCloseFile(cascFileHandle);
 
         // If we failed to read the file because it's not locally cached
         // try reopening the storage in online mode and retrying the read
@@ -595,7 +614,7 @@ export const BridgeAPI: IBridgeAPI = {
           await BridgeAPI.openStorage(gamePath, true);
           return BridgeAPI.extractFileToMemory(filePath);
         }
-        throw te('worker.bridgeapi.extractFileToMemory.readFailed', {
+        throw te('worker.bridgeapi.extractFile.readFailed', {
           filePath,
           cascError: String(getLastCascLibError(errorCode)),
         });
@@ -607,17 +626,168 @@ export const BridgeAPI: IBridgeAPI = {
         bytesRead: bytesReadOut[0],
       });
 
-      if (!getCascLib().CascCloseFile(file)) {
-        throw te('worker.bridgeapi.extractFileToMemory.closeFailed', {
+      if (!getCascLib().CascCloseFile(cascFileHandle)) {
+        throw te('worker.bridgeapi.extractFile.closeFailed', {
           filePath,
           cascError: String(getLastCascLibError()),
         });
       }
     } catch (e) {
-      throw te('worker.bridgeapi.extractFileToMemory.extractFailed', null, e);
+      throw te('worker.bridgeapi.extractFile.extractFailed', null, e);
     }
 
     return output;
+  },
+
+  extractFileToDisk: async (filePath: string, relative: Relative) => {
+    console.debug('BridgeAPI.extractFileToDisk', { filePath, relative });
+
+    const destPath = resolvePath(filePath, relative);
+    const tempPath = `${destPath}.d2rmm-tmp`;
+    let cascFileHandle: unknown = null;
+    let tempFileDescriptor: number | null = null;
+
+    try {
+      if (!cascStorageIsOpen) {
+        throw te('worker.bridgeapi.extractFile.cascNotOpen');
+      }
+
+      const chunk = Buffer.allocUnsafe(CASC_EXTRACT_CHUNK_SIZE);
+
+      const readChunk = (): number => {
+        const bytesReadOut: number[] = [0];
+        if (
+          !getCascLib().CascReadFile(
+            cascFileHandle,
+            chunk,
+            CASC_EXTRACT_CHUNK_SIZE,
+            bytesReadOut,
+          )
+        ) {
+          throw new CascReadError(getCascLib().GetCascError());
+        }
+        return bytesReadOut[0];
+      };
+
+      const openAndReadFirstChunk = (): {
+        totalSize: number;
+        bytesRead: number;
+      } => {
+        const fileOut: unknown[] = [null];
+        if (
+          !getCascLib().CascOpenFile(
+            cascStorage,
+            path.join('data:data', filePath),
+            0,
+            0,
+            fileOut,
+          )
+        ) {
+          throw te('worker.bridgeapi.extractFile.openFailed', {
+            filePath,
+            cascError: String(getLastCascLibError()),
+          });
+        }
+        cascFileHandle = fileOut[0];
+
+        const sizeOut: Array<number | bigint> = [0];
+        if (!getCascLib().CascGetFileSize64(cascFileHandle, sizeOut)) {
+          throw te('worker.bridgeapi.extractFile.readFailed', {
+            filePath,
+            cascError: String(getLastCascLibError()),
+          });
+        }
+        const totalSize = Number(sizeOut[0]);
+        const bytesRead = totalSize > 0 ? readChunk() : 0;
+        return { totalSize, bytesRead };
+      };
+
+      let firstChunk: ReturnType<typeof openAndReadFirstChunk>;
+      try {
+        firstChunk = openAndReadFirstChunk();
+      } catch (e) {
+        const gamePath = cascStorageOpenedGamePath;
+        const isOfflineFailure =
+          e instanceof CascReadError &&
+          e.errorCode === CASC_ERROR_FILE_OFFLINE &&
+          cascStorageOpenedOnline === false &&
+          gamePath != null;
+        if (!isOfflineFailure) {
+          throw e;
+        }
+        console.debug(
+          'BridgeAPI.extractFileToDisk',
+          'file not available offline - retrying with online storage',
+          { filePath, errorCode: e.errorCode },
+        );
+        getCascLib().CascCloseFile(cascFileHandle);
+        cascFileHandle = null;
+        await BridgeAPI.closeStorage();
+        await BridgeAPI.openStorage(gamePath, true);
+        firstChunk = openAndReadFirstChunk();
+      }
+      const { totalSize } = firstChunk;
+      let { bytesRead } = firstChunk;
+
+      mkdirSync(path.dirname(destPath), { recursive: true });
+      tempFileDescriptor = openSync(tempPath, 'w');
+
+      let written = 0;
+      while (bytesRead > 0) {
+        // writeFileSync retries partial writes internally
+        writeFileSync(tempFileDescriptor, chunk.subarray(0, bytesRead));
+        written += bytesRead;
+
+        if (written >= totalSize) {
+          break;
+        }
+        bytesRead = readChunk();
+      }
+
+      if (written < totalSize) {
+        throw te('worker.bridgeapi.extractFile.readFailed', {
+          filePath,
+          cascError: `unexpected end of file at ${written} of ${totalSize} bytes`,
+        });
+      }
+
+      closeSync(tempFileDescriptor);
+      tempFileDescriptor = null;
+
+      renameSync(tempPath, destPath);
+
+      console.debug('BridgeAPI.extractFileToDisk', {
+        filePath,
+        bytesWritten: written,
+      });
+    } catch (e) {
+      throw te(
+        'worker.bridgeapi.extractFile.extractFailed',
+        null,
+        e instanceof CascReadError
+          ? te('worker.bridgeapi.extractFile.readFailed', {
+              filePath,
+              cascError: e.message,
+            })
+          : e,
+      );
+    } finally {
+      if (cascFileHandle != null) {
+        getCascLib().CascCloseFile(cascFileHandle);
+      }
+      try {
+        if (tempFileDescriptor != null) {
+          closeSync(tempFileDescriptor);
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        rmSync(tempPath, { force: true });
+      } catch {
+        // ignore
+      }
+    }
   },
 
   createDirectory: async (filePath: string) => {
@@ -1850,14 +2020,17 @@ const config = JSON.parse(D2RMM.getConfigJSON());
           if (runtime.fileManager.extracted(filePath)) {
             // file was extracted from game data, revert to vanilla
             if (runtime.options.isPreExtractedData) {
+              const restoredPath = path.resolve(getOutputPath(), filePath);
               await BridgeAPI.copyFile(
                 path.resolve(getPreExtractedDataPath(), filePath),
-                path.resolve(getOutputPath(), filePath),
+                restoredPath,
                 true, // overwrite
               );
+              // the copy keeps the pre-extracted file's read-only attribute,
+              // which would make the restored file impossible to modify later
+              makeWritable(restoredPath);
             } else {
-              const buffer = await BridgeAPI.extractFileToMemory(filePath);
-              await BridgeAPI.writeFile(filePath, 'Output', buffer);
+              await BridgeAPI.extractFileToDisk(filePath, 'Output');
             }
           } else {
             // file was created by a mod (not a vanilla file), delete it

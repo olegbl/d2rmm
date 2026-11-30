@@ -12,12 +12,11 @@ import type { ID2S, IStash } from 'bridge/third-party/d2s/d2/types';
 import { spawn } from 'child_process';
 import {
   chmodSync,
-  closeSync,
   copyFileSync,
+  createWriteStream,
   existsSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -36,6 +35,9 @@ import {
   SourceMapConsumer,
   SourceMapGenerator,
 } from 'source-map';
+import { Readable } from 'stream';
+import { buffer as streamToBuffer } from 'stream/consumers';
+import { pipeline } from 'stream/promises';
 import ts from 'typescript';
 import packageManifest from '../../../release/app/package.json';
 import { te, tl } from '../../shared/i18n';
@@ -61,8 +63,8 @@ import { datamod } from './datamod';
 import { getQuickJSProxyAPI, getQuickJS } from './quickjs';
 import * as d2s from './third-party/d2s/index';
 
-// chunk size for streaming CASC files to disk
-const CASC_EXTRACT_CHUNK_SIZE = 8 * 1024 * 1024;
+// chunk size for reading CASC files
+const CASC_EXTRACT_CHUNK_SIZE = 10 * 1024 * 1024;
 
 let runtime: InstallationRuntime | null = null;
 
@@ -98,6 +100,26 @@ function makeWritable(filePath: string): void {
     chmodSync(filePath, statSync(filePath).mode | 0o200);
   } catch {
     // file does not exist (yet) or cannot be changed - nothing to do
+  }
+}
+
+// writes a stream to a file via a temporary file, so that an interrupted
+// write never leaves a partial file at the destination
+async function writeStreamToFile(
+  stream: NodeJS.ReadableStream,
+  destPath: string,
+): Promise<void> {
+  const tempPath = `${destPath}.d2rmm-tmp`;
+  try {
+    mkdirSync(path.dirname(destPath), { recursive: true });
+    await pipeline(stream, createWriteStream(tempPath));
+    renameSync(tempPath, destPath);
+  } finally {
+    try {
+      rmSync(tempPath, { force: true });
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -283,6 +305,138 @@ async function getSteamInstallPathFromRegistry(): Promise<string | null> {
       String(error),
     );
     return null;
+  }
+}
+
+// streams a file out of the CASC storage, one chunk at a time
+// nothing is opened until the stream is first read, and the CASC file handle
+// is always closed once the stream ends, fails or is destroyed
+async function* readCascFile(filePath: string): AsyncGenerator<Buffer> {
+  let cascFileHandle: unknown = null;
+
+  try {
+    if (!cascStorageIsOpen) {
+      throw te('worker.bridgeapi.extractFile.cascNotOpen');
+    }
+
+    const readChunk = (maxSize: number): Buffer => {
+      // not from the shared pool that small Buffer.allocUnsafe calls use
+      const chunk = Buffer.allocUnsafeSlow(
+        Math.min(CASC_EXTRACT_CHUNK_SIZE, maxSize),
+      );
+      const bytesReadOut: number[] = [0];
+      if (
+        !getCascLib().CascReadFile(
+          cascFileHandle,
+          chunk,
+          chunk.length,
+          bytesReadOut,
+        )
+      ) {
+        throw new CascReadError(getCascLib().GetCascError());
+      }
+      return chunk.subarray(0, bytesReadOut[0]);
+    };
+
+    const openAndReadFirstChunk = (): {
+      totalSize: number;
+      chunk: Buffer;
+    } => {
+      const fileOut: unknown[] = [null];
+      if (
+        !getCascLib().CascOpenFile(
+          cascStorage,
+          path.join('data:data', filePath),
+          0,
+          0,
+          fileOut,
+        )
+      ) {
+        throw te('worker.bridgeapi.extractFile.openFailed', {
+          filePath,
+          cascError: String(getLastCascLibError()),
+        });
+      }
+      cascFileHandle = fileOut[0];
+
+      const sizeOut: Array<number | bigint> = [0];
+      if (!getCascLib().CascGetFileSize64(cascFileHandle, sizeOut)) {
+        throw te('worker.bridgeapi.extractFile.readFailed', {
+          filePath,
+          cascError: String(getLastCascLibError()),
+        });
+      }
+      const totalSize = Number(sizeOut[0]);
+      const chunk = totalSize > 0 ? readChunk(totalSize) : Buffer.alloc(0);
+      return { totalSize, chunk };
+    };
+
+    // a file that is not stored locally only fails once we try to read it
+    let first: ReturnType<typeof openAndReadFirstChunk>;
+    try {
+      first = openAndReadFirstChunk();
+    } catch (e) {
+      const gamePath = cascStorageOpenedGamePath;
+      const isOfflineFailure =
+        e instanceof CascReadError &&
+        e.errorCode === CASC_ERROR_FILE_OFFLINE &&
+        cascStorageOpenedOnline === false &&
+        gamePath != null;
+      if (!isOfflineFailure) {
+        throw e;
+      }
+      console.debug(
+        'BridgeAPI.extractFile',
+        'file not available offline - retrying with online storage',
+        { filePath, errorCode: e.errorCode },
+      );
+      getCascLib().CascCloseFile(cascFileHandle);
+      cascFileHandle = null;
+      await BridgeAPI.closeStorage();
+      await BridgeAPI.openStorage(gamePath, true);
+      first = openAndReadFirstChunk();
+    }
+
+    const { totalSize } = first;
+    let chunk = first.chunk;
+    let delivered = 0;
+    while (chunk.length > 0) {
+      // every chunk is a new buffer, because the consumer may still be
+      // working on the previous one by the time we read the next
+      yield chunk;
+      delivered += chunk.length;
+      if (delivered >= totalSize) {
+        break;
+      }
+      chunk = readChunk(totalSize - delivered);
+    }
+
+    if (delivered < totalSize) {
+      throw te('worker.bridgeapi.extractFile.readFailed', {
+        filePath,
+        cascError: `unexpected end of file at ${delivered} of ${totalSize} bytes`,
+      });
+    }
+
+    console.debug('BridgeAPI.extractFile', {
+      filePath,
+      bytesRead: delivered,
+    });
+  } catch (e) {
+    throw te(
+      'worker.bridgeapi.extractFile.extractFailed',
+      null,
+      e instanceof CascReadError
+        ? te('worker.bridgeapi.extractFile.readFailed', {
+            filePath,
+            cascError: e.message,
+          })
+        : e,
+    );
+  } finally {
+    if (cascFileHandle != null) {
+      getCascLib().CascCloseFile(cascFileHandle);
+    }
   }
 }
 
@@ -530,6 +684,10 @@ export const BridgeAPI: IBridgeAPI = {
       filePath,
     });
 
+    if (runtime!.options.isPreExtractedData) {
+      return existsSync(path.resolve(getPreExtractedDataPath(), filePath));
+    }
+
     try {
       if (!cascStorageIsOpen) {
         throw te('worker.bridgeapi.isGameFile.cascNotOpen');
@@ -556,238 +714,9 @@ export const BridgeAPI: IBridgeAPI = {
     return true;
   },
 
-  extractFileToMemory: async (filePath) => {
-    console.debug('BridgeAPI.extractFileToMemory', { filePath });
-    let output: null | Buffer = null;
-
-    try {
-      if (!cascStorageIsOpen) {
-        throw te('worker.bridgeapi.extractFile.cascNotOpen');
-      }
-
-      const fileOut: unknown[] = [null];
-      if (
-        !getCascLib().CascOpenFile(
-          cascStorage,
-          path.join('data:data', filePath),
-          0,
-          0,
-          fileOut,
-        )
-      ) {
-        throw te('worker.bridgeapi.extractFile.openFailed', {
-          filePath,
-          cascError: String(getLastCascLibError()),
-        });
-      }
-
-      const cascFileHandle = fileOut[0];
-      const bytesReadOut: number[] = [0];
-
-      // if the file is larger than 10 MB... I got bad news for you.
-      const size = 10 * 1024 * 1024;
-      const buffer = Buffer.alloc(size);
-
-      if (
-        !getCascLib().CascReadFile(cascFileHandle, buffer, size, bytesReadOut)
-      ) {
-        const errorCode = getCascLib().GetCascError();
-        getCascLib().CascCloseFile(cascFileHandle);
-
-        // If we failed to read the file because it's not locally cached
-        // try reopening the storage in online mode and retrying the read
-        if (
-          errorCode === CASC_ERROR_FILE_OFFLINE &&
-          cascStorageOpenedOnline === false &&
-          cascStorageOpenedGamePath != null
-        ) {
-          console.debug(
-            'BridgeAPI.extractFileToMemory',
-            'file not available offline - retrying with online storage',
-            {
-              filePath,
-              errorCode,
-            },
-          );
-          const gamePath = cascStorageOpenedGamePath;
-          await BridgeAPI.closeStorage();
-          await BridgeAPI.openStorage(gamePath, true);
-          return BridgeAPI.extractFileToMemory(filePath);
-        }
-        throw te('worker.bridgeapi.extractFile.readFailed', {
-          filePath,
-          cascError: String(getLastCascLibError(errorCode)),
-        });
-      }
-
-      output = Buffer.from(buffer.buffer, 0, bytesReadOut[0]);
-      console.debug('BridgeAPI.extractFileToMemory', {
-        filePath,
-        bytesRead: bytesReadOut[0],
-      });
-
-      if (!getCascLib().CascCloseFile(cascFileHandle)) {
-        throw te('worker.bridgeapi.extractFile.closeFailed', {
-          filePath,
-          cascError: String(getLastCascLibError()),
-        });
-      }
-    } catch (e) {
-      throw te('worker.bridgeapi.extractFile.extractFailed', null, e);
-    }
-
-    return output;
-  },
-
-  extractFileToDisk: async (filePath: string, relative: Relative) => {
-    console.debug('BridgeAPI.extractFileToDisk', { filePath, relative });
-
-    const destPath = resolvePath(filePath, relative);
-    const tempPath = `${destPath}.d2rmm-tmp`;
-    let cascFileHandle: unknown = null;
-    let tempFileDescriptor: number | null = null;
-
-    try {
-      if (!cascStorageIsOpen) {
-        throw te('worker.bridgeapi.extractFile.cascNotOpen');
-      }
-
-      const chunk = Buffer.allocUnsafe(CASC_EXTRACT_CHUNK_SIZE);
-
-      const readChunk = (): number => {
-        const bytesReadOut: number[] = [0];
-        if (
-          !getCascLib().CascReadFile(
-            cascFileHandle,
-            chunk,
-            CASC_EXTRACT_CHUNK_SIZE,
-            bytesReadOut,
-          )
-        ) {
-          throw new CascReadError(getCascLib().GetCascError());
-        }
-        return bytesReadOut[0];
-      };
-
-      const openAndReadFirstChunk = (): {
-        totalSize: number;
-        bytesRead: number;
-      } => {
-        const fileOut: unknown[] = [null];
-        if (
-          !getCascLib().CascOpenFile(
-            cascStorage,
-            path.join('data:data', filePath),
-            0,
-            0,
-            fileOut,
-          )
-        ) {
-          throw te('worker.bridgeapi.extractFile.openFailed', {
-            filePath,
-            cascError: String(getLastCascLibError()),
-          });
-        }
-        cascFileHandle = fileOut[0];
-
-        const sizeOut: Array<number | bigint> = [0];
-        if (!getCascLib().CascGetFileSize64(cascFileHandle, sizeOut)) {
-          throw te('worker.bridgeapi.extractFile.readFailed', {
-            filePath,
-            cascError: String(getLastCascLibError()),
-          });
-        }
-        const totalSize = Number(sizeOut[0]);
-        const bytesRead = totalSize > 0 ? readChunk() : 0;
-        return { totalSize, bytesRead };
-      };
-
-      let firstChunk: ReturnType<typeof openAndReadFirstChunk>;
-      try {
-        firstChunk = openAndReadFirstChunk();
-      } catch (e) {
-        const gamePath = cascStorageOpenedGamePath;
-        const isOfflineFailure =
-          e instanceof CascReadError &&
-          e.errorCode === CASC_ERROR_FILE_OFFLINE &&
-          cascStorageOpenedOnline === false &&
-          gamePath != null;
-        if (!isOfflineFailure) {
-          throw e;
-        }
-        console.debug(
-          'BridgeAPI.extractFileToDisk',
-          'file not available offline - retrying with online storage',
-          { filePath, errorCode: e.errorCode },
-        );
-        getCascLib().CascCloseFile(cascFileHandle);
-        cascFileHandle = null;
-        await BridgeAPI.closeStorage();
-        await BridgeAPI.openStorage(gamePath, true);
-        firstChunk = openAndReadFirstChunk();
-      }
-      const { totalSize } = firstChunk;
-      let { bytesRead } = firstChunk;
-
-      mkdirSync(path.dirname(destPath), { recursive: true });
-      tempFileDescriptor = openSync(tempPath, 'w');
-
-      let written = 0;
-      while (bytesRead > 0) {
-        // writeFileSync retries partial writes internally
-        writeFileSync(tempFileDescriptor, chunk.subarray(0, bytesRead));
-        written += bytesRead;
-
-        if (written >= totalSize) {
-          break;
-        }
-        bytesRead = readChunk();
-      }
-
-      if (written < totalSize) {
-        throw te('worker.bridgeapi.extractFile.readFailed', {
-          filePath,
-          cascError: `unexpected end of file at ${written} of ${totalSize} bytes`,
-        });
-      }
-
-      closeSync(tempFileDescriptor);
-      tempFileDescriptor = null;
-
-      renameSync(tempPath, destPath);
-
-      console.debug('BridgeAPI.extractFileToDisk', {
-        filePath,
-        bytesWritten: written,
-      });
-    } catch (e) {
-      throw te(
-        'worker.bridgeapi.extractFile.extractFailed',
-        null,
-        e instanceof CascReadError
-          ? te('worker.bridgeapi.extractFile.readFailed', {
-              filePath,
-              cascError: e.message,
-            })
-          : e,
-      );
-    } finally {
-      if (cascFileHandle != null) {
-        getCascLib().CascCloseFile(cascFileHandle);
-      }
-      try {
-        if (tempFileDescriptor != null) {
-          closeSync(tempFileDescriptor);
-        }
-      } catch {
-        // ignore
-      }
-      try {
-        rmSync(tempPath, { force: true });
-      } catch {
-        // ignore
-      }
-    }
+  extractFile: async (filePath: string) => {
+    console.debug('BridgeAPI.extractFile', { filePath });
+    return Readable.from(readCascFile(filePath), { objectMode: false });
   },
 
   createDirectory: async (filePath: string) => {
@@ -1509,10 +1438,9 @@ const config = JSON.parse(D2RMM.getConfigJSON());
         }
         // read file from Casc archive
         else if (!runtime!.options.isDirectMode) {
-          const buffer = await BridgeAPI.extractFileToMemory(
-            path.join(filePath),
+          return await streamToBuffer(
+            await BridgeAPI.extractFile(path.join(filePath)),
           );
-          return buffer;
         }
 
         throw te('worker.bridgeapi.readD2SData.findFailed', { path: filePath });
@@ -1945,7 +1873,7 @@ const config = JSON.parse(D2RMM.getConfigJSON());
             try {
               const fileContent = runtime.options.isPreExtractedData
                 ? await BridgeAPI.readFile(filePath, 'PreExtractedData')
-                : await BridgeAPI.extractFileToMemory(filePath);
+                : await streamToBuffer(await BridgeAPI.extractFile(filePath));
               if (fileContent != null) {
                 await BridgeAPI.writeFile(filePath, 'Output', fileContent);
               }
@@ -2017,8 +1945,8 @@ const config = JSON.parse(D2RMM.getConfigJSON());
         // uninstall path for direct mode
         // revert ALL modified files to vanilla
         for (const { filePath } of runtime.fileManager.getModifiedFiles()) {
-          if (runtime.fileManager.extracted(filePath)) {
-            // file was extracted from game data, revert to vanilla
+          if (await BridgeAPI.isGameFile(filePath)) {
+            // file exists in game data, revert to vanilla
             if (runtime.options.isPreExtractedData) {
               const restoredPath = path.resolve(getOutputPath(), filePath);
               await BridgeAPI.copyFile(
@@ -2030,7 +1958,10 @@ const config = JSON.parse(D2RMM.getConfigJSON());
               // which would make the restored file impossible to modify later
               makeWritable(restoredPath);
             } else {
-              await BridgeAPI.extractFileToDisk(filePath, 'Output');
+              await writeStreamToFile(
+                await BridgeAPI.extractFile(filePath),
+                resolvePath(filePath, 'Output'),
+              );
             }
           } else {
             // file was created by a mod (not a vanilla file), delete it

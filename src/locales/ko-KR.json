@@ -335,7 +335,6 @@
   "worker.bridgeapi.deleteFile.failed": "파일을 삭제하지 못했습니다.",
   "worker.bridgeapi.execute.failed": "파일을 실행하지 못했습니다.",
   "worker.bridgeapi.extractFile.cascNotOpen": "CASC 저장소가 열려 있지 않습니다.",
-  "worker.bridgeapi.extractFile.closeFailed": "CASC 저장소의 파일을 닫지 못했습니다({{filePath}}, 오류: {{cascError}}).",
   "worker.bridgeapi.extractFile.extractFailed": "CASC 저장소에서 파일을 추출하지 못했습니다.",
   "worker.bridgeapi.extractFile.openFailed": "CASC 저장소에서 파일을 열지 못했습니다({{filePath}}, 오류: {{cascError}})",
   "worker.bridgeapi.extractFile.readFailed": "CASC 저장소의 파일을 읽지 못했습니다({{filePath}}, 오류: {{cascError}}).",

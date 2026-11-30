@@ -335,7 +335,6 @@
   "worker.bridgeapi.deleteFile.failed": "Datei konnte nicht gelöscht werden",
   "worker.bridgeapi.execute.failed": "Datei konnte nicht ausgeführt werden",
   "worker.bridgeapi.extractFile.cascNotOpen": "Der CASC-Speicher ist nicht geöffnet",
-  "worker.bridgeapi.extractFile.closeFailed": "Datei im CASC-Speicher konnte nicht geschlossen werden ({{filePath}}, Fehler: {{cascError}})",
   "worker.bridgeapi.extractFile.extractFailed": "Die Datei konnte nicht aus dem CASC-Speicher extrahiert werden",
   "worker.bridgeapi.extractFile.openFailed": "Datei im CASC-Speicher konnte nicht geöffnet werden ({{filePath}}, Fehler: {{cascError}})",
   "worker.bridgeapi.extractFile.readFailed": "Datei im CASC-Speicher konnte nicht gelesen werden ({{filePath}}, Fehler: {{cascError}})",

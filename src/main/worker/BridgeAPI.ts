@@ -1692,7 +1692,8 @@ const config = JSON.parse(D2RMM.getConfigJSON());
           console.debug(
             `Mod configuration: ${JSON.stringify(runtime.mod.config)}`,
           );
-          const vm = scope.manage(getQuickJS().newContext());
+          const quickJSRuntime = scope.manage(getQuickJS().newRuntime());
+          const vm = scope.manage(quickJSRuntime.newContext());
           vm.setProp(
             vm.global,
             'console',

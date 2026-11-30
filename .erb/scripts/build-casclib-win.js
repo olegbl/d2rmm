@@ -8,6 +8,9 @@
  * When falling back to vswhere, also detects the installed VS version and
  * overrides PlatformToolset accordingly, so the build works regardless of
  * whether the vcxproj targets a newer toolset than what's installed.
+ *
+ * If the C++ MFC component is not installed, writes a fallback afxres.h so
+ * the resource compiler can still build DllMain.rc (see ensureAfxresHeader).
  */
 const { execSync } = require('child_process');
 const fs = require('fs');
@@ -16,6 +19,8 @@ const path = require('path');
 const root = path.join(__dirname, '../..');
 const cascLibDir = path.join(root, 'node_modules', 'CascLib');
 const vcxproj = path.join(cascLibDir, 'CascLib_dll.vcxproj');
+const vswhere =
+  'C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe';
 const builtDll = path.join(
   cascLibDir,
   'bin',
@@ -39,8 +44,6 @@ function getMSBuildInfo() {
     // Fall back to vswhere for local installs
   }
 
-  const vswhere =
-    'C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe';
   if (!fs.existsSync(vswhere)) {
     throw new Error(
       'MSBuild not found in PATH and vswhere.exe not found. ' +
@@ -73,6 +76,49 @@ function getMSBuildInfo() {
 
   return { msbuild: `"${msbuildPath}"`, platformToolset };
 }
+
+// Returns true if any MSVC toolset in the latest VS install has the MFC headers.
+function hasMfcHeaders() {
+  if (!fs.existsSync(vswhere)) {
+    return false;
+  }
+  const vsPath = execSync(
+    `"${vswhere}" -latest -products * -requires Microsoft.Component.MSBuild -property installationPath`,
+  )
+    .toString()
+    .trim();
+  const msvcDir = path.join(vsPath, 'VC', 'Tools', 'MSVC');
+  if (!vsPath || !fs.existsSync(msvcDir)) {
+    return false;
+  }
+  return fs
+    .readdirSync(msvcDir)
+    .some((version) =>
+      fs.existsSync(
+        path.join(msvcDir, version, 'atlmfc', 'include', 'afxres.h'),
+      ),
+    );
+}
+
+// CascLib's DllMain.rc includes the MFC header afxres.h, but only uses
+// definitions that the Windows SDK's winres.h also provides. Without the
+// C++ MFC component, the resource compiler fails with RC1015. In that case,
+// write a forwarding afxres.h next to DllMain.rc, which `#include "afxres.h"`
+// finds first.
+function ensureAfxresHeader() {
+  if (hasMfcHeaders()) {
+    return;
+  }
+  const fallback = path.join(cascLibDir, 'src', 'afxres.h');
+  fs.writeFileSync(
+    fallback,
+    '// Written by build-casclib-win.js because MFC is not installed.\n' +
+      '#include <winres.h>\n',
+  );
+  console.log(`MFC headers not found; wrote fallback ${fallback}`);
+}
+
+ensureAfxresHeader();
 
 const { msbuild, platformToolset } = getMSBuildInfo();
 const toolsetArg = platformToolset ? ` /p:PlatformToolset=${platformToolset}` : '';

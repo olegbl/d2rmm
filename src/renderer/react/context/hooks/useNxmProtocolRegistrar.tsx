@@ -18,7 +18,7 @@ import {
 } from '@mui/material';
 
 function RegistrarDialog({
-  onAgree,
+  onAgree: onAgreeFromProps,
   onDisagree: onDiagreeFromProps,
 }: {
   onAgree: () => void;
@@ -26,6 +26,11 @@ function RegistrarDialog({
 }) {
   const { t } = useTranslation();
   const { close: onClose, isOpen } = useDialogContext();
+
+  const onAgree = useCallback(() => {
+    onAgreeFromProps();
+    onClose();
+  }, [onAgreeFromProps, onClose]);
 
   const onDisagree = useCallback(() => {
     onDiagreeFromProps();

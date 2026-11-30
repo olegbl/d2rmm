@@ -1,6 +1,7 @@
 import type { AsyncModAPI } from 'bridge/ModAPI';
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
 import path from 'path';
+import { buffer as streamToBuffer } from 'stream/consumers';
 import { readCString } from './CascLib';
 import { InstallationRuntime } from './InstallationRuntime';
 import { encodeJson, parseJson } from './JSONParser';
@@ -37,7 +38,9 @@ export function getModAPI(runtime: InstallationRuntime): AsyncModAPI {
       buffer = result;
     } else {
       // extract from CASC into memory
-      buffer = await runtime.BridgeAPI.extractFileToMemory(filePath);
+      buffer = await streamToBuffer(
+        await runtime.BridgeAPI.extractFile(filePath),
+      );
     }
     runtime.fileManager.setData(filePath, buffer);
     await runtime.fileManager.extract(filePath, runtime.mod.id);

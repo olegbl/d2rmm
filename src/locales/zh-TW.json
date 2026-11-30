@@ -335,7 +335,6 @@
   "worker.bridgeapi.deleteFile.failed": "刪除檔案失敗",
   "worker.bridgeapi.execute.failed": "執行檔失敗",
   "worker.bridgeapi.extractFile.cascNotOpen": "CASC儲存未開放",
-  "worker.bridgeapi.extractFile.closeFailed": "無法關閉 CASC 儲存中的檔案（{{filePath}}，錯誤：{{cascError}}）",
   "worker.bridgeapi.extractFile.extractFailed": "無法從 CASC 儲存體中提取文件",
   "worker.bridgeapi.extractFile.openFailed": "無法開啟 CASC 儲存中的檔案（{{filePath}}，錯誤：{{cascError}}）",
   "worker.bridgeapi.extractFile.readFailed": "無法讀取 CASC 儲存中的檔案（{{filePath}}，錯誤：{{cascError}}）",

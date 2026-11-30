@@ -335,7 +335,6 @@
   "worker.bridgeapi.deleteFile.failed": "ファイルの削除に失敗しました",
   "worker.bridgeapi.execute.failed": "ファイルの実行に失敗しました",
   "worker.bridgeapi.extractFile.cascNotOpen": "CASC ストレージが開いていません",
-  "worker.bridgeapi.extractFile.closeFailed": "CASC ストレージ内のファイルを閉じることができませんでした ({{filePath}}、エラー: {{cascError}})",
   "worker.bridgeapi.extractFile.extractFailed": "CASC ストレージからファイルを抽出できませんでした",
   "worker.bridgeapi.extractFile.openFailed": "CASC ストレージ内のファイルを開けませんでした ({{filePath}}、エラー: {{cascError}})",
   "worker.bridgeapi.extractFile.readFailed": "CASC ストレージ内のファイルの読み取りに失敗しました ({{filePath}}、エラー: {{cascError}})",
